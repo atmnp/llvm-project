@@ -87,3 +87,39 @@ gpu.module @kernel {
 // ROCDL-SAME:  i64 {llvm.noundef}
 //  NVVM-SAME:  !llvm.ptr {llvm.noundef}
 //  NVVM-SAME:  i64 {llvm.noundef}
+
+// -----
+
+gpu.module @kernel {
+  gpu.func @test_func_align_memref(%arg0 : memref<?xf32> {llvm.align = 16 : i64} ) {
+    gpu.return
+  }
+}
+
+// CHECK-LABEL:  llvm.func @test_func_align_memref
+// ROCDL-SAME:  (%{{[^:]*}}: !llvm.ptr, %{{[^:]*}}: !llvm.ptr {llvm.align = 16 : i64},
+//  NVVM-SAME:  (%{{[^:]*}}: !llvm.ptr, %{{[^:]*}}: !llvm.ptr {llvm.align = 16 : i64},
+
+// -----
+
+gpu.module @kernel {
+  gpu.func @test_func_align_ptr(%arg0 : !llvm.ptr {llvm.align = 16 : i64} ) {
+    gpu.return
+  }
+}
+
+// CHECK-LABEL:  llvm.func @test_func_align_ptr
+// ROCDL-SAME:  (%{{[^:]*}}: !llvm.ptr {llvm.align = 16 : i64})
+//  NVVM-SAME:  (%{{[^:]*}}: !llvm.ptr {llvm.align = 16 : i64})
+
+// -----
+
+gpu.module @kernel {
+  gpu.func @test_func_align_unranked(%arg0 : memref<*xf32> {llvm.align = 16 : i64} ) {
+    gpu.return
+  }
+}
+
+// CHECK-LABEL:  llvm.func @test_func_align_unranked
+// CHECK-NOT:    llvm.align
+// CHECK-SAME:   (%{{[^:]*}}: i64, %{{[^:]*}}: !llvm.ptr)

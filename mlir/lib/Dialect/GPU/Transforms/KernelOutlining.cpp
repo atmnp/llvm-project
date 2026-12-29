@@ -24,8 +24,11 @@
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/RegionUtils.h"
+#include "llvm/Support/MathExtras.h"
+#include <cstdint>
 #include <limits>
 
 #define GEN_PASS_DEF_GPULAUNCHSINKINDEXCOMPUTATIONSPASS
@@ -72,7 +75,8 @@ static void injectGpuIndexOperations(Location loc, Region &launchFuncOpBody,
 /// duplicating them) is not legal.
 static bool isLikelyAnIndexComputation(Operation *op) {
   return matchPattern(op, m_Constant()) ||
-         isa<memref::DimOp, arith::SelectOp, arith::CmpIOp>(op);
+         isa<memref::DimOp, memref::AssumeAlignmentOp, arith::SelectOp,
+             arith::CmpIOp>(op);
 }
 
 /// For a given operation `op`, computes whether it is beneficial to sink the
@@ -107,7 +111,9 @@ static bool extractBeneficiaryOps(
     if ((!definingOp || !extractBeneficiaryOps(definingOp, existingDependencies,
                                                beneficiaryOps, availableValues,
                                                isSinkingBeneficiary)) &&
-        !existingDependencies.count(operand))
+        !existingDependencies.count(operand) &&
+        !(isa<memref::AssumeAlignmentOp>(op) &&
+          existingDependencies.count(op->getResult(0))))
       return false;
   }
   // We will sink the operation, mark its results as now available.
@@ -167,6 +173,26 @@ static DenseI32ArrayAttr maybeConstantDimsAttr(gpu::KernelDim3 dims) {
         constValue.getLimitedValue(std::numeric_limits<uint32_t>::max()));
   }
   return DenseI32ArrayAttr::get(ctx, constants);
+}
+
+static uint64_t getHostArgAlignment(Value operand) {
+  Type ty = operand.getType();
+  if (ty.isIntOrIndexOrFloat() || isa<UnrankedMemRefType>(ty))
+    return 0;
+  auto arg = dyn_cast<BlockArgument>(operand);
+  if (!arg || !arg.getOwner() || !arg.getOwner()->isEntryBlock())
+    return 0;
+  auto func =
+      dyn_cast_or_null<FunctionOpInterface>(arg.getOwner()->getParentOp());
+  if (!func)
+    return 0;
+  auto intAttr = dyn_cast_or_null<IntegerAttr>(
+      func.getArgAttr(arg.getArgNumber(), "llvm.align"));
+  if (!intAttr || intAttr.getValue().isNegative() ||
+      intAttr.getValue().getActiveBits() > 64)
+    return 0;
+  uint64_t align = intAttr.getValue().getZExtValue();
+  return (align > 1 && llvm::isPowerOf2_64(align)) ? align : 0;
 }
 
 /// Outline the `gpu.launch` operation body into a kernel function. Replace
@@ -235,8 +261,12 @@ static gpu::GPUFuncOp outlineKernelFuncImpl(gpu::LaunchOp launchOp,
   // Map arguments from gpu.launch region to the arguments of the gpu.func
   // operation.
   Block &entryBlock = outlinedFuncBody.front();
-  for (const auto &operand : enumerate(operands))
+  for (const auto &operand : enumerate(operands)) {
     map.map(operand.value(), entryBlock.getArgument(operand.index()));
+    if (uint64_t align = getHostArgAlignment(operand.value()); align > 1)
+      outlinedFunc.setArgAttr(operand.index(), "llvm.align",
+                              builder.getI64IntegerAttr(align));
+  }
 
   // Clone the region of the gpu.launch operation into the gpu.func operation.
   launchOpBody.cloneInto(&outlinedFuncBody, map);

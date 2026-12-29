@@ -369,6 +369,17 @@ GPUFuncOpLowering::matchAndRewrite(gpu::GPUFuncOp gpuFuncOp, OpAdaptor adaptor,
                     "Cannot copy noalias with non-bare pointers.\n");
         return;
       }
+      if (remapping->size > 1 &&
+          attrName == LLVM::LLVMDialect::getAlignAttrName()) {
+        // For a ranked memref descriptor {allocated_ptr, aligned_ptr, ...},
+        // alignment applies only to aligned_ptr (index 1), not allocated_ptr.
+        if (isa<MemRefType>(argTy) && remapping->size >= 2 &&
+            isa<LLVM::LLVMPointerType>(
+                llvmFuncOp.getArgument(remapping->inputNo + 1).getType())) {
+          llvmFuncOp.setArgAttr(remapping->inputNo + 1, attrName, attr);
+        }
+        return;
+      }
       for (size_t i = 0, e = remapping->size; i < e; ++i) {
         if (isa<LLVM::LLVMPointerType>(
                 llvmFuncOp.getArgument(remapping->inputNo + i).getType())) {
